@@ -1,0 +1,111 @@
+# Compile « SideStore shell » : SideStore (avec le moteur LiveContainer) à partir des deux forks,
+# puis publie SideStore-Shell.ipa et la source SideStore (apps_shell.json) dans la version « shell ».
+# Ce dépôt n'est pas un fork : GitHub n'attribuait plus de machines Mac aux forks.
+name: SideStore shell
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: shell
+  cancel-in-progress: true
+
+env:
+  BRANCH: claude/funny-knuth-1nnh6m
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - name: Xcode
+        run: |
+          XC=$(ls -d /Applications/Xcode_*.app 2>/dev/null | grep -v -i beta | sort -V | tail -n 1)
+          if [ -n "$XC" ]; then sudo xcode-select -s "$XC"; fi
+          xcodebuild -version
+          brew list ldid >/dev/null 2>&1 || brew install ldid
+          brew list xcbeautify >/dev/null 2>&1 || brew install xcbeautify
+
+      - name: Checkout ce dépôt
+        uses: actions/checkout@v4
+        with:
+          path: shell
+
+      - name: Checkout LiveContainer
+        uses: actions/checkout@v4
+        with:
+          repository: eliaskinzigeri-blip/LiveContainer
+          ref: ${{ env.BRANCH }}
+          path: lc
+          submodules: recursive
+
+      - name: Checkout SideStore
+        uses: actions/checkout@v4
+        with:
+          repository: eliaskinzigeri-blip/SideStore
+          ref: ${{ env.BRANCH }}
+          path: sidestore-src
+          submodules: recursive
+
+      - name: Compilation LiveContainer
+        working-directory: lc
+        run: |
+          set -o pipefail
+          xcodebuild archive -archivePath archive -scheme LiveContainer -project LiveContainer.xcodeproj \
+            -sdk iphoneos -arch arm64 -configuration Release 2>&1 | tee ../lc-build.log | xcbeautify --renderer github-actions
+
+      - name: Compilation SideStore
+        working-directory: sidestore-src
+        run: |
+          set -o pipefail
+          ARTIFACTS_DIR="$HOME/Library/Caches/org.swift.swiftpm/artifacts"
+          mkdir -p "$ARTIFACTS_DIR"
+          curl -fsSL "https://github.com/krzyzanowskim/OpenSSL/releases/download/3.6.2000/OpenSSL.xcframework.zip" \
+            -o "$ARTIFACTS_DIR/https___github_com_krzyzanowskim_OpenSSL_releases_download_3_6_2000_OpenSSL_xcframework_zip"
+          curl -fsSL "https://github.com/mahee96/unicorn/releases/download/2.1.4-multiarch/Unicorn.xcframework.zip" \
+            -o "$ARTIFACTS_DIR/https___github_com_mahee96_unicorn_releases_download_2_1_4_multiarch_Unicorn_xcframework_zip"
+          rm -rf AltStore/Resources/Icons.xcassets/Modern/*
+          NSUnbufferedIO=YES make -B build 2>&1 | tee ../sidestore-build.log | xcbeautify --renderer github-actions
+          make fakesign
+          make ipa
+          ls -l SideStore.ipa
+
+      - name: Erreurs de compilation
+        if: failure()
+        run: |
+          for f in lc-build.log sidestore-build.log; do
+            [ -f "$f" ] && grep -n -E "error:|BUILD FAILED|The following build commands failed" -A3 "$f" | head -n 150 || true
+          done
+
+      - name: Assemblage de l'IPA
+        working-directory: lc
+        env:
+          archive_path: archive
+          scheme: LiveContainer
+          SIDESTORE_IPA: ${{ github.workspace }}/sidestore-src/SideStore.ipa
+          SHELL_VERSION: 3.9.${{ github.run_number }}
+        run: |
+          bash .github/build_github.sh
+          ls -l "LiveContainer+SideStore.ipa"
+
+      - name: Publication (version « shell »)
+        working-directory: lc
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHELL_VERSION: 3.9.${{ github.run_number }}
+          GITHUB_SHA: ${{ github.sha }}
+        run: |
+          cp "LiveContainer+SideStore.ipa" SideStore-Shell.ipa
+          LC_SHA=$(git rev-parse --short HEAD)
+          SS_SHA=$(git -C ../sidestore-src rev-parse --short HEAD)
+          GITHUB_SHA="$LC_SHA-$SS_SHA" python3 .github/shell_source.py SideStore-Shell.ipa > apps_shell.json
+          cat apps_shell.json
+          gh release delete shell --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag || true
+          gh release create shell SideStore-Shell.ipa apps_shell.json --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "SideStore shell" \
+            --notes "SideStore avec le moteur LiveContainer intégré. Version $SHELL_VERSION (LiveContainer $LC_SHA, SideStore $SS_SHA)."
