@@ -63,6 +63,15 @@ jobs:
         working-directory: sidestore-src
         run: |
           set -o pipefail
+          # AnisetteKit corrigé (erreur 401 PTM/TK) : copie locale à la révision épinglée, utilisée par SideSign
+          if [ -d patches/anisettekit ]; then
+            git clone -q https://github.com/mahee96/AnisetteKit.git Dependencies/AnisetteKit
+            git -C Dependencies/AnisetteKit checkout -q db8b41022697b6c19be8a5f01a1ce834145a2a26
+            for p in patches/anisettekit/*.patch; do
+              echo "Correctif AnisetteKit : $p"
+              git -C Dependencies/AnisetteKit apply "$PWD/$p"
+            done
+          fi
           # correctifs des dépendances (ex. SideSign : en-têtes d'identité d'app pour l'erreur -20970)
           for p in patches/sidesign/*.patch; do
             [ -e "$p" ] || continue
