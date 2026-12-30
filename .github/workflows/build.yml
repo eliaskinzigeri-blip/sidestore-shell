@@ -63,6 +63,12 @@ jobs:
         working-directory: sidestore-src
         run: |
           set -o pipefail
+          # correctifs des dépendances (ex. SideSign : en-têtes d'identité d'app pour l'erreur -20970)
+          for p in patches/sidesign/*.patch; do
+            [ -e "$p" ] || continue
+            echo "Correctif SideSign : $p"
+            git -C Dependencies/SideSign apply "$PWD/$p"
+          done
           ARTIFACTS_DIR="$HOME/Library/Caches/org.swift.swiftpm/artifacts"
           mkdir -p "$ARTIFACTS_DIR"
           curl -fsSL "https://github.com/krzyzanowskim/OpenSSL/releases/download/3.6.2000/OpenSSL.xcframework.zip" \
